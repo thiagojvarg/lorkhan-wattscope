@@ -1,17 +1,21 @@
 """Cliente Wattpad: única capa que se comunica con Wattpad.
 
-Realiza la consulta HTTP directa (sin credenciales) a la página pública de la
-historia y devuelve el HTML en bruto. Todo el conocimiento del endpoint vive
-aquí: si Wattpad cambia su método de consulta, solo hay que modificar este
-módulo (o sustituirlo por otro cliente con la misma interfaz).
+Realiza la consulta HTTP directa a la página pública de la historia y devuelve
+el HTML en bruto. No se envían credenciales de usuario ni se usa una API
+oficial, pero la conexión sí llega a servidores de Wattpad y la librería HTTP
+usada puede almacenar cookies durante la sesión del proceso. Todo el
+conocimiento del endpoint vive aquí.
 """
 
 from __future__ import annotations
 
 import gzip
 import io
+import ipaddress
+import socket
 import urllib.error
 import urllib.request
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 try:  # requests es opcional: si no está instalado usamos urllib (stdlib)
     import requests  # type: ignore
@@ -21,10 +25,17 @@ except ImportError:  # pragma: no cover - depende del entorno del usuario
 # --- Configuración del acceso a Wattpad (aislada a propósito) ---------------
 
 STORY_PAGE_URL = "https://www.wattpad.com/story/{story_id}"
+ALLOWED_STORY_HOSTS = {"www.wattpad.com", "wattpad.com"}
+ALLOWED_IMAGE_HOSTS = {
+    "a.wattpad.com",
+    "img.wattpad.com",
+    "www.wattpad.com",
+    "wattpad.com",
+}
 
-# User-Agent de un navegador común: Wattpad sirve contenido distinto (o
-# bloquea) a clientes sin cabeceras de navegador. No se usan cookies ni
-# credenciales: solo páginas públicas.
+# User-Agent de navegador común: Wattpad puede servir contenido distinto a
+# clientes sin cabeceras típicas. No se envían credenciales de usuario; la
+# sesión HTTP puede almacenar cookies durante la vida del proceso.
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -35,6 +46,9 @@ DEFAULT_HEADERS = {
 }
 
 TIMEOUT_SECONDS = 15
+MAX_REDIRECTS = 5
+MAX_HTML_BYTES = 2 * 1024 * 1024
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 class WattpadError(Exception):
@@ -67,42 +81,249 @@ def normalize_story_id(raw_id: str) -> str:
     return text
 
 
-def _get(url: str, session=None):
-    """GET interno que funciona con o sin ``requests``.
+def _normalize_host(host: str | None) -> str:
+    return (host or "").strip().lower().rstrip(".")
 
-    Devuelve ``(status_code, body_bytes)``. Usa la librería ``requests`` si
-    está disponible; si no, cae a ``urllib`` (stdlib), para que la app
-    funcione sin instalar dependencias externas.
+
+def _is_public_host(host: str) -> bool:
+    """Rechaza hosts locales/privados/reservados para reducir riesgo SSRF."""
+    normalized = _normalize_host(host)
+    if not normalized or normalized == "localhost" or normalized.endswith(".local"):
+        return False
+
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(normalized, None)
+        except OSError:
+            return False
+        seen = set()
+        for info in infos:
+            address = info[4][0]
+            if address in seen:
+                continue
+            seen.add(address)
+            try:
+                ip = ipaddress.ip_address(address.split("%", 1)[0])
+            except ValueError:
+                return False
+            if not ip.is_global:
+                return False
+        return bool(seen)
+
+    return ip.is_global
+
+
+def validate_remote_url(
+    url: str,
+    *,
+    allowed_hosts: set[str],
+    allowed_schemes: set[str] | None = None,
+    purpose: str = "recurso remoto",
+) -> str:
+    """Valida y normaliza una URL remota antes de descargarla."""
+    raw = (url or "").strip()
+    if not raw:
+        raise WattpadError(f"URL vacía para {purpose}.")
+
+    try:
+        parts = urlsplit(raw)
+    except ValueError as exc:
+        raise WattpadError(f"URL inválida para {purpose}: {raw!r}.") from exc
+
+    scheme = (parts.scheme or "").lower()
+    schemes = allowed_schemes or {"https"}
+    if scheme not in schemes:
+        allowed = ", ".join(sorted(schemes))
+        raise WattpadError(
+            f"Esquema no permitido para {purpose}: {scheme or '(sin esquema)'}. "
+            f"Usá {allowed}."
+        )
+
+    host = _normalize_host(parts.hostname)
+    if host not in {_normalize_host(h) for h in allowed_hosts}:
+        raise WattpadError(
+            f"Host no permitido para {purpose}: {parts.hostname or '(sin host)'}."
+        )
+    if not _is_public_host(host):
+        raise WattpadError(f"Host no público para {purpose}: {host}.")
+
+    if parts.username or parts.password:
+        raise WattpadError(f"URL con credenciales no permitida para {purpose}.")
+
+    path = parts.path or "/"
+    normalized = parts._replace(
+        scheme="https",
+        netloc=host if parts.port is None else f"{host}:{parts.port}",
+        path=path,
+    )
+    return urlunsplit(normalized)
+
+
+def _iter_response_chunks(response):
+    """Itera chunks desde respuestas urllib o requests (stream=True)."""
+    if hasattr(response, "iter_content"):
+        return response.iter_content(chunk_size=65536)
+    if hasattr(response, "read"):
+        def _reader():
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        return _reader()
+    raise TypeError("Respuesta HTTP no soporta lectura por chunks.")
+
+
+def _read_limited_body(response, max_bytes: int, purpose: str) -> bytes:
+    content_length = response.headers.get("Content-Length")
+    if content_length:
+        try:
+            if int(content_length) > max_bytes:
+                raise WattpadError(
+                    f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in _iter_response_chunks(response):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise WattpadError(
+                f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+            )
+        chunks.append(chunk)
+
+    data = b"".join(chunks)
+    encoding = (response.headers.get("Content-Encoding") or "").lower()
+    if encoding == "gzip":
+        try:
+            data = gzip.GzipFile(fileobj=io.BytesIO(data)).read()
+        except OSError as exc:
+            raise WattpadError(f"Respuesta gzip inválida para {purpose}.") from exc
+        if len(data) > max_bytes:
+            raise WattpadError(
+                f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+            )
+    return data
+
+
+def _get(
+    url: str,
+    session=None,
+    *,
+    allowed_hosts: set[str],
+    max_bytes: int,
+    purpose: str,
+    allowed_schemes: set[str] | None = None,
+) -> tuple[int, bytes, str]:
+    """GET interno con validación de URL, redirecciones y tamaño máximo.
+
+    Devuelve ``(status_code, body_bytes, final_url)``. Usa ``requests`` si está
+    disponible; si no, cae a ``urllib`` (stdlib) con un opener sin redirecciones
+    automáticas para poder validar cada salto.
     """
+    current_url = validate_remote_url(
+        url, allowed_hosts=allowed_hosts, allowed_schemes=allowed_schemes, purpose=purpose
+    )
+
     if requests is not None:
         sess = session or requests.Session()
-        try:
-            response = sess.get(url, headers=DEFAULT_HEADERS, timeout=TIMEOUT_SECONDS)
-        except requests.exceptions.Timeout as exc:
-            raise WattpadError(
-                f"Tiempo de espera agotado al conectar con Wattpad ({exc})."
-            ) from exc
-        except requests.exceptions.RequestException as exc:
-            raise WattpadError(f"Error de conexión con Wattpad: {exc}") from exc
-        return response.status_code, response.content
+        for _ in range(MAX_REDIRECTS + 1):
+            try:
+                response = sess.get(
+                    current_url,
+                    headers=DEFAULT_HEADERS,
+                    timeout=TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                    stream=True,
+                )
+            except requests.exceptions.Timeout as exc:
+                raise WattpadError(
+                    f"Tiempo de espera agotado al conectar con Wattpad ({exc})."
+                ) from exc
+            except requests.exceptions.RequestException as exc:
+                raise WattpadError(f"Error de conexión con Wattpad: {exc}") from exc
+
+            try:
+                status = int(response.status_code)
+                if 300 <= status < 400:
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise WattpadError(
+                            f"Redirección inválida sin Location para {purpose}."
+                        )
+                    current_url = validate_remote_url(
+                        urljoin(current_url, location),
+                        allowed_hosts=allowed_hosts,
+                        allowed_schemes=allowed_schemes,
+                        purpose=purpose,
+                    )
+                    continue
+
+                body = _read_limited_body(response, max_bytes, purpose)
+                return status, body, current_url
+            finally:
+                response.close()
+
+        raise WattpadError(f"Demasiadas redirecciones para {purpose}.")
 
     # --- Fallback con urllib (solo librería estándar) -----------------------
-    req = urllib.request.Request(url, headers=DEFAULT_HEADERS)
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
-            data = resp.read()
-            if resp.headers.get("Content-Encoding", "").lower() == "gzip":
-                data = gzip.GzipFile(fileobj=io.BytesIO(data)).read()
-            return getattr(resp, "status", resp.getcode()), data
-    except urllib.error.HTTPError as exc:
-        return exc.code, b""
-    except urllib.error.URLError as exc:
-        reason = getattr(exc, "reason", exc)
-        raise WattpadError(f"Error de conexión con Wattpad: {reason}") from exc
-    except TimeoutError as exc:
-        raise WattpadError(
-            "Tiempo de espera agotado al conectar con Wattpad."
-        ) from exc
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPRedirectHandler(),  # no seguir redirects automáticos
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPHandler(),
+    )
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+            return None
+
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirect(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPHandler(),
+    )
+
+    for _ in range(MAX_REDIRECTS + 1):
+        req = urllib.request.Request(current_url, headers=DEFAULT_HEADERS)
+        try:
+            with opener.open(req, timeout=TIMEOUT_SECONDS) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                body = _read_limited_body(resp, max_bytes, purpose)
+                return status, body, current_url
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            if 300 <= status < 400:
+                location = exc.headers.get("Location")
+                if not location:
+                    raise WattpadError(
+                        f"Redirección inválida sin Location para {purpose}."
+                    ) from exc
+                current_url = validate_remote_url(
+                    urljoin(current_url, location),
+                    allowed_hosts=allowed_hosts,
+                    allowed_schemes=allowed_schemes,
+                    purpose=purpose,
+                )
+                continue
+            return status, b"", current_url
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            raise WattpadError(f"Error de conexión con Wattpad: {reason}") from exc
+        except TimeoutError as exc:
+            raise WattpadError(
+                "Tiempo de espera agotado al conectar con Wattpad."
+            ) from exc
+
+    raise WattpadError(f"Demasiadas redirecciones para {purpose}.")
 
 
 def fetch_story_page(story_id: str, session=None) -> str:
@@ -117,16 +338,18 @@ def fetch_story_page(story_id: str, session=None) -> str:
     clean_id = normalize_story_id(story_id)
     url = STORY_PAGE_URL.format(story_id=clean_id)
 
-    status, body = _get(url, session=session)
+    status, body, _final_url = _get(
+        url,
+        session=session,
+        allowed_hosts=ALLOWED_STORY_HOSTS,
+        max_bytes=MAX_HTML_BYTES,
+        purpose="la página de la historia",
+    )
 
     if status == 404:
-        raise WattpadError(
-            f"No existe la historia con ID {clean_id} (404)."
-        )
+        raise WattpadError(f"No existe la historia con ID {clean_id} (404).")
     if status != 200:
-        raise WattpadError(
-            f"Wattpad respondió con código HTTP {status}."
-        )
+        raise WattpadError(f"Wattpad respondió con código HTTP {status}.")
 
     try:
         html = body.decode("utf-8", errors="replace")
@@ -141,10 +364,22 @@ def fetch_story_page(story_id: str, session=None) -> str:
 def fetch_image(url: str, session=None) -> bytes:
     """Descarga una imagen (p. ej. la portada) y devuelve sus bytes.
 
-    Lanza WattpadError si la descarga falla; la UI lo trata como error
-    menor (muestra la URL en texto plano en lugar de romper la consulta).
+    Valida esquema, host permitido, redirecciones y tamaño máximo antes de
+    aceptar la respuesta. Lanza WattpadError si la descarga falla; la UI lo
+    trata como error menor.
     """
-    status, body = _get(url, session=session)
+    safe_url = validate_remote_url(
+        url,
+        allowed_hosts=ALLOWED_IMAGE_HOSTS,
+        purpose="la portada",
+    )
+    status, body, _final_url = _get(
+        safe_url,
+        session=session,
+        allowed_hosts=ALLOWED_IMAGE_HOSTS,
+        max_bytes=MAX_IMAGE_BYTES,
+        purpose="la portada",
+    )
     if status != 200 or not body:
         raise WattpadError(f"No se pudo descargar la imagen (HTTP {status}).")
     return body

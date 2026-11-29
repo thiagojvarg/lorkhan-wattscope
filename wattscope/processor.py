@@ -126,14 +126,26 @@ def find_story_dict(context: dict) -> dict:
 
 
 def parse_ld_json(html: str) -> dict:
-    """Alternativa de respaldo: primer bloque ld+json tipo Article."""
+    """Alternativa de respaldo: primer bloque ld+json tipo Article.
+
+    Acepta objetos sueltos o listas de objetos; ignora entradas no-dict y
+    bloques JSON inválidos para ser tolerante con variaciones del markup.
+    """
     for match in _LD_JSON_RE.finditer(html):
         try:
             data = json.loads(match.group(1).strip())
         except json.JSONDecodeError:
             continue
-        if isinstance(data, dict) and data.get("@type") == "Article":
-            return data
+
+        candidates = data if isinstance(data, list) else [data]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            item_type = candidate.get("@type")
+            if item_type == "Article" or (
+                isinstance(item_type, list) and "Article" in item_type
+            ):
+                return candidate
     raise ParseError("No se encontraron metadatos ld+json válidos.")
 
 
@@ -189,6 +201,45 @@ def stats_from_story_dict(story: dict) -> StoryStats:
     )
 
 
+def _interaction_count(meta: dict) -> Optional[int]:
+    """Extrae lecturas desde interactionStatistic (objeto, lista o valor simple).
+
+    Wattpad/schema.org puede exponer ``interactionStatistic`` como un objeto
+    único, una lista de objetos o, en variantes antiguas, un valor numérico.
+    Solo se toman conteos compatibles con lecturas/vistas.
+    """
+    stats = meta.get("interactionStatistic")
+    if stats is None:
+        return None
+
+    if isinstance(stats, dict):
+        stats = [stats]
+    elif not isinstance(stats, list):
+        return _as_int(stats)
+
+    for stat in stats:
+        if not isinstance(stat, dict):
+            count = _as_int(stat)
+            if count is not None:
+                return count
+            continue
+
+        interaction = stat.get("interactionType")
+        if isinstance(interaction, dict):
+            interaction = interaction.get("@type") or interaction.get("name")
+        interaction_name = str(interaction or "").lower()
+        if interaction_name and not any(
+            key in interaction_name
+            for key in ("read", "view", "watch", "interact")
+        ):
+            continue
+
+        count = _as_int(stat.get("userInteractionCount"))
+        if count is not None:
+            return count
+    return None
+
+
 def stats_from_ld_json(meta: dict) -> StoryStats:
     """Respaldo con los metadatos ld+json (menos completo: sin nº de partes)."""
     author = meta.get("author") or {}
@@ -197,7 +248,7 @@ def stats_from_ld_json(meta: dict) -> StoryStats:
     return StoryStats(
         title=(meta.get("headline") or meta.get("name") or None),
         author_name=author_name,
-        read_count=_as_int(meta.get("interactionStatistic")),
+        read_count=_interaction_count(meta),
         comment_count=_as_int(meta.get("commentCount")),
         cover_url=cover if isinstance(cover, str) else None,
         url=(meta.get("url") or None),

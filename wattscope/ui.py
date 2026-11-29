@@ -12,6 +12,7 @@ Editorial Tech»): colores, tipografía, espaciado y radios viven ahí, no aquí
 from __future__ import annotations
 
 import sys
+import warnings
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QCloseEvent, QPixmap
@@ -137,6 +138,7 @@ class StatsWindow(QMainWindow):
         super().__init__()
         self.session = requests.Session() if requests is not None else None
         self._thread: QueryThread | None = None
+        self._closing = False
 
         self.setWindowTitle(WINDOW_TITLE)
         self.setMinimumSize(640, 560)
@@ -316,7 +318,7 @@ class StatsWindow(QMainWindow):
         apply_tone(self.status_label, "idle")
         bar.addWidget(self.status_label)
 
-        hint = _plain(QLabel("Consulta anónima a wattpad.com"))
+        hint = _plain(QLabel("Conexión directa a wattpad.com"))
         hint.setObjectName("pageSubtitle")
         bar.addPermanentWidget(hint)
 
@@ -324,6 +326,8 @@ class StatsWindow(QMainWindow):
 
     def on_consultar(self) -> None:
         """Lanza la consulta en un hilo si no hay otra en curso."""
+        if self._closing:
+            return
         if self._thread is not None and self._thread.isRunning():
             return  # evitar consultas dobles simultáneas
 
@@ -340,7 +344,18 @@ class StatsWindow(QMainWindow):
         self._thread.start()
 
     def _query_finished(self) -> None:
-        """Reactiva los controles cuando el hilo termina (cualquier resultado)."""
+        """Reactiva los controles o cierra la ventana cuando termina la consulta."""
+        thread = self.sender()
+        if thread is self._thread:
+            self._thread = None
+            # Evitar retener referencias al hilo terminado.
+            if isinstance(thread, QThread):
+                thread.deleteLater()
+
+        if self._closing:
+            self.close()
+            return
+
         self.query_button.setEnabled(True)
         self.id_input.setEnabled(True)
         self.id_input.setFocus()
@@ -432,19 +447,30 @@ class StatsWindow(QMainWindow):
     # -- Cierre limpio --
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Espera a la consulta en curso antes de destruir la ventana.
+        """Cierra de forma segura aunque haya una consulta en curso.
 
-        Sin esto, cerrar durante una consulta provoca «QThread: Destroyed
-        while thread is still running» y puede abortar el proceso.
+        No se usa una espera fija que bloquee la GUI: si el hilo sigue activo,
+        se ignora el cierre, se deshabilitan controles y la ventana se cierra
+        recién cuando ``finished`` llega a ``_query_finished``.
         """
         thread = self._thread
         if thread is not None and thread.isRunning():
-            for signal in (thread.succeeded, thread.failed, thread.finished):
+            self._closing = True
+            self.query_button.setEnabled(False)
+            self.id_input.setEnabled(False)
+            self._set_status("Cerrando al finalizar la consulta…", "busy")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
                 try:
-                    signal.disconnect()
+                    thread.succeeded.disconnect(self._show_results)
                 except (RuntimeError, TypeError):
-                    pass  # ya estaba desconectada
-            thread.wait((wattpad_client.TIMEOUT_SECONDS + 2) * 1000)
+                    pass
+                try:
+                    thread.failed.disconnect(self._show_error)
+                except (RuntimeError, TypeError):
+                    pass
+            event.ignore()
+            return
         super().closeEvent(event)
 
 

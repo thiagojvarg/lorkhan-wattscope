@@ -1,8 +1,8 @@
 # Lorkhan WattScope
 
 Aplicación de escritorio para consultar las estadísticas de una historia de
-Wattpad a partir de su identificador, conectándose directamente a Wattpad: sin
-APIs oficiales ni intermediarios.
+Wattpad a partir de su identificador, conectándose directamente a la página
+pública de Wattpad: sin APIs oficiales ni intermediarios propios.
 
 **Autor:** Thiago Joel Velozo ([@thiagojvarg](https://github.com/thiagojvarg))
 
@@ -11,8 +11,11 @@ APIs oficiales ni intermediarios.
 ## 1. Objetivo
 
 Herramienta local y de una sola tarea: consultar una historia y mostrar sus
-datos tal como los publica Wattpad —sin credenciales, sin servidor y sin
-almacenamiento propio— con manejo claro de errores y nunca datos inventados.
+datos tal como los publica Wattpad. La consulta se realiza directamente desde tu
+equipo a Wattpad, sin credenciales de usuario, sin servidor propio y sin
+almacenamiento propio. La librería HTTP usada puede mantener cookies técnicas
+durante la sesión del proceso; con manejo claro de errores y nunca datos
+inventados.
 
 ## 2. Única funcionalidad
 
@@ -91,8 +94,9 @@ Lorkhan WattScope/
 
 - **Cliente Wattpad** (`wattpad_client`): descarga la página pública de la
   historia `https://www.wattpad.com/story/<ID>` y devuelve el texto HTML.
-  Todo el conocimiento del endpoint vive aquí; si Wattpad cambia su método de
-  consulta solo hay que modificar este módulo.
+  Valida URLs, esquema HTTPS, hosts permitidos, redirecciones y tamaños
+  máximos. Todo el conocimiento del endpoint vive aquí; si Wattpad cambia su
+  método de consulta solo hay que modificar este módulo.
 - **Procesamiento** (`processor`): extrae el JSON embebido de la página
   (`window.__remixContext`, con respaldo en los metadatos `ld+json`) y prepara
   un `StoryStats` con campos tipados. Los campos no disponibles quedan `None`
@@ -109,7 +113,10 @@ Lorkhan WattScope/
 - Errores de conexión, HTTP y respuestas inválidas capturados y mostrados.
 - Consulta en segundo plano; la interfaz permanece responsive.
 - Campos ausentes → «No disponible» (sin datos inventados).
-- Sin credenciales: solo HTTP anónimo a páginas públicas.
+- Sin credenciales de usuario: conexión directa a páginas públicas de Wattpad.
+  La sesión HTTP puede mantener cookies técnicas durante la vida del proceso.
+- Descargas de portada validadas: esquema/host permitidos, redirecciones
+  controladas y tamaño máximo.
 - Código modular y comentado, fácil de modificar.
 
 ## 7. Fuera del alcance inicial
@@ -124,7 +131,7 @@ directamente Wattpad y mostrar los datos disponibles con manejo básico de
 errores. La separación cliente/procesamiento/UI permite añadir funciones
 posteriores sin rehacer la aplicación.
 
-## 9. Ejecución
+## 9. Ejecución y desarrollo
 
 ### Instalación
 
@@ -148,3 +155,27 @@ sistema: `sudo apt install python3-venv python3-pip`.)
 pip install -r requirements.txt
 python main.py
 ```
+
+## 10. Pruebas y calidad
+
+Las pruebas automatizadas cubren procesamiento, cliente HTTP y escenarios de
+error. Para ejecutarlas:
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest
+```
+
+GitHub Actions ejecuta `compileall` y `pytest` en `.github/workflows/ci.yml`.
+La documentación técnica complementaria está en `docs/technical.md`.
+
+## 11. Privacidad y red
+
+- La app se ejecuta localmente; no hay backend propio ni base de datos.
+- Cada consulta hace una conexión directa a `wattpad.com` para obtener la
+  página pública de la historia.
+- La portada, si existe, se descarga desde hosts permitidos de Wattpad tras
+  validar URL, redirecciones y tamaño.
+- No se envían credenciales de usuario de Wattpad.
+- La librería HTTP puede almacenar cookies técnicas durante la sesión del
+  proceso; no se persisten en disco por la aplicación.
