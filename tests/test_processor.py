@@ -107,6 +107,14 @@ def test_interaction_count_supports_object_list_and_legacy_scalar() -> None:
                 "interactionType": "https://schema.org/ReadAction",
                 "userInteractionCount": 123,
             },
+            {
+                "interactionType": "https://schema.org/ViewAction",
+                "userInteractionCount": 77,
+            },
+            {
+                "interactionType": {"@type": "WatchAction"},
+                "userInteractionCount": 88,
+            },
         ]
     }
     meta_simple = {"interactionStatistic": "77"}
@@ -126,6 +134,10 @@ def test_interaction_count_ignores_unknown_type_without_fallback() -> None:
             {
                 "interactionType": {"@type": "UnknownAction"},
                 "userInteractionCount": "123",
+            },
+            {
+                "interactionType": "ReadActionSomethingElse",
+                "userInteractionCount": "77",
             },
         ]
     }

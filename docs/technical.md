@@ -43,9 +43,13 @@ básicas. No tiene backend propio, base de datos ni autenticación.
   se vuelve a validar.
 - **Tamaño máximo**: HTML e imágenes tienen límites de bytes para evitar
   descargas excesivas.
+- **Compresión anunciada**: el cliente envía `Accept-Encoding: gzip, deflate`
+  (no anuncia brotli) y solo procesa codificaciones que implementa.
 - **Descompresión controlada**: el body se lee como bytes crudos y se
   descomprime una sola vez con límite de salida, evitando doble descompresión
-  en Requests y limitando la expansión descomprimida (gzip/deflate).
+  en Requests y limitando la expansión descomprimida (gzip/deflate). Se exige
+  integridad al final del stream (`decompressor.eof == True`) y se rechazan
+  respuestas comprimidas truncadas o inválidas.
 - **Proxies**: la app no configura proxies propios. Si Requests se usa con una
   `Session` proporcionada, se respetan sus ajustes de proxy/trust_env; el
   cliente no inyecta credenciales propias. Las pruebas cubren este comportamiento
@@ -64,13 +68,20 @@ Las pruebas automatizadas usan `pytest`:
 
 - `tests/test_processor.py`: extracción `__remixContext`, fallback `ld+json`,
   `userInteractionCount` como objeto/lista/valor simple o escalar legacy, y
-  rechazo de tipos desconocidos sin fallback.
+  reconocimiento estricto de `ReadAction`, `ViewAction` y `WatchAction`
+  (rechazando tipos desconocidos sin fallback).
 - `tests/test_wattpad_client.py`: validación de URL, redirecciones, hosts no
-  permitidos, límites de tamaño, errores HTTP/HTML, gzip válido/inválido,
-  expansión excesiva, y comportamiento sin credenciales implícitas. Usa
-  transportes simulados; no realiza conexiones reales.
+  permitidos, límites de tamaño, errores HTTP/HTML, gzip/deflate
+  válidos-inválidos-truncados-expansión excesiva en ambos transportes,
+  `Accept-Encoding` solo con codificaciones soportadas, y comportamiento sin
+  credenciales implícitas. Incluye pruebas con Requests real usando adaptadores
+  simulados (sin red), además de pruebas con Requests simulado/ausente y
+  fallback urllib.
 - `tests/test_ui.py`: cierre seguro con hilo activo (Qt offscreen). Se omite
   solo si PySide6 no está disponible; el resto de la suite sigue ejecutándose.
+- `tests/conftest.py`: aislamiento global de pruebas; bloquea sockets reales y
+  DNS real (`socket.getaddrinfo`) usando mapeos simulados de IP pública para
+  hosts permitidos.
 
 Ejecución local:
 
@@ -84,5 +95,6 @@ Validación útil de auditoría:
 ```bash
 python3 -m compileall main.py wattscope tests
 python3 -m pytest -q                           # con Requests instalado
-python3 -m pytest -q tests/test_wattpad_client.py  # se puede simular ausencia de Requests en tests
+python3 -m pytest -q                           # con Requests ausente (simulado)
+python3 -m pytest -q                           # con PySide6 ausente (simulado)
 ```

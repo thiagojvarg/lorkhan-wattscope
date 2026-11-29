@@ -118,7 +118,7 @@ Lorkhan WattScope/
   El cliente evita credenciales implícitas de Requests (`.netrc`/entorno).
 - Descargas de portada validadas: esquema/host permitidos, redirecciones
   controladas y tamaño máximo, con descompresión controlada y límite sobre el
-  contenido descomprimido.
+  contenido descomprimido (gzip/deflate, sin anunciar brotli).
 - Código modular y comentado, fácil de modificar.
 
 ## 7. Fuera del alcance inicial
@@ -183,4 +183,6 @@ La documentación técnica complementaria está en `docs/technical.md`.
 - La librería HTTP puede almacenar cookies técnicas durante la sesión del
   proceso; no se persisten en disco por la aplicación.
 - Las respuestas comprimidas se descomprimen con límite sobre el contenido
-  resultante para evitar expansiones excesivas.
+  resultante para evitar expansiones excesivas. Se rechazan respuestas
+  comprimidas truncadas/inválidas y solo se anuncian codificaciones soportadas
+  (`Accept-Encoding: gzip, deflate`).

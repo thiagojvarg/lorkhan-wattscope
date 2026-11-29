@@ -234,10 +234,8 @@ def _interaction_count(meta: dict) -> Optional[int]:
         if not interaction_name:
             continue
 
-        known_read_type = any(
-            key in interaction_name
-            for key in ("readaction", "viewaction", "watchaction", "read", "view", "watch")
-        )
+        canonical = interaction_name.rsplit("/", 1)[-1].rsplit("#", 1)[-1].lower()
+        known_read_type = canonical in {"readaction", "viewaction", "watchaction"}
         if not known_read_type:
             continue
 

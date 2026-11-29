@@ -46,6 +46,7 @@ DEFAULT_HEADERS = {
     ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+    "Accept-Encoding": "gzip, deflate",
 }
 
 TIMEOUT_SECONDS = 15
@@ -272,21 +273,16 @@ def _decompress_limited(data: bytes, encoding: str, max_bytes: int, purpose: str
             break
 
     if not decompressor.eof:
-        while True:
-            limit = max_bytes - total + 1
-            if limit <= 0:
-                raise WattpadError(
-                    f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
-                )
-            try:
-                out = decompressor.flush(limit)
-            except zlib.error as exc:
-                raise WattpadError(
-                    f"Respuesta comprimida inválida para {purpose}."
-                ) from exc
-            _emit(out)
-            if not out:
-                break
+        raise WattpadError(f"Respuesta comprimida truncada para {purpose}.")
+
+    try:
+        out = decompressor.flush()
+    except zlib.error as exc:
+        raise WattpadError(f"Respuesta comprimida inválida para {purpose}.") from exc
+    _emit(out)
+
+    if not decompressor.eof:
+        raise WattpadError(f"Respuesta comprimida truncada para {purpose}.")
 
     return b"".join(chunks)
 
