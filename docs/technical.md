@@ -32,7 +32,9 @@ básicas. No tiene backend propio, base de datos ni autenticación.
 
 - **Conexión directa**: el cliente se conecta a `wattpad.com`/hosts permitidos
   de Wattpad. No hay servidor intermediario propio.
-- **Sin credenciales de usuario**: no se envían credenciales de Wattpad.
+- **Sin credenciales de usuario**: no se envían credenciales de Wattpad. En
+  Requests, se usa un `auth` explícito no-op para evitar que la librería tome
+  credenciales implícitas desde `.netrc` o entorno.
 - **Cookies**: la librería HTTP puede mantener cookies técnicas durante la vida
   del proceso/sesión. La aplicación no las persiste en disco.
 - **Validación de URL**: solo HTTPS, hosts permitidos, sin credenciales en URL,
@@ -41,6 +43,13 @@ básicas. No tiene backend propio, base de datos ni autenticación.
   se vuelve a validar.
 - **Tamaño máximo**: HTML e imágenes tienen límites de bytes para evitar
   descargas excesivas.
+- **Descompresión controlada**: el body se lee como bytes crudos y se
+  descomprime una sola vez con límite de salida, evitando doble descompresión
+  en Requests y limitando la expansión descomprimida (gzip/deflate).
+- **Proxies**: la app no configura proxies propios. Si Requests se usa con una
+  `Session` proporcionada, se respetan sus ajustes de proxy/trust_env; el
+  cliente no inyecta credenciales propias. Las pruebas cubren este comportamiento
+  sin realizar conexiones reales.
 
 ## Cierre seguro de UI
 
@@ -54,14 +63,26 @@ referencia y cierra la ventana.
 Las pruebas automatizadas usan `pytest`:
 
 - `tests/test_processor.py`: extracción `__remixContext`, fallback `ld+json`,
-  `userInteractionCount` como objeto/lista/valor simple, y errores.
-- `tests/test_wattpad_client.py`: validación de URL, redirecciones permitidas,
-  rechazo de hosts no permitidos, límites de tamaño y errores HTTP/HTML.
-- `tests/test_ui.py`: cierre seguro con hilo activo (Qt offscreen).
+  `userInteractionCount` como objeto/lista/valor simple o escalar legacy, y
+  rechazo de tipos desconocidos sin fallback.
+- `tests/test_wattpad_client.py`: validación de URL, redirecciones, hosts no
+  permitidos, límites de tamaño, errores HTTP/HTML, gzip válido/inválido,
+  expansión excesiva, y comportamiento sin credenciales implícitas. Usa
+  transportes simulados; no realiza conexiones reales.
+- `tests/test_ui.py`: cierre seguro con hilo activo (Qt offscreen). Se omite
+  solo si PySide6 no está disponible; el resto de la suite sigue ejecutándose.
 
 Ejecución local:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
 python3 -m pytest
+```
+
+Validación útil de auditoría:
+
+```bash
+python3 -m compileall main.py wattscope tests
+python3 -m pytest -q                           # con Requests instalado
+python3 -m pytest -q tests/test_wattpad_client.py  # se puede simular ausencia de Requests en tests
 ```

@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtWidgets import QApplication
+try:
+    from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+    from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from wattscope.ui import QueryThread, StatsWindow
+    from wattscope.ui import QueryThread, StatsWindow  # noqa: E402
+except Exception as exc:  # pragma: no cover - depende del entorno
+    pytest.skip(
+        f"PySide6 no disponible para pruebas Qt: {exc}",
+        allow_module_level=True,
+    )
 
 
 class SlowThread(QueryThread):

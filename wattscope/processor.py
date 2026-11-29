@@ -202,36 +202,43 @@ def stats_from_story_dict(story: dict) -> StoryStats:
 
 
 def _interaction_count(meta: dict) -> Optional[int]:
-    """Extrae lecturas desde interactionStatistic (objeto, lista o valor simple).
+    """Extrae lecturas desde interactionStatistic.
 
-    Wattpad/schema.org puede exponer ``interactionStatistic`` como un objeto
-    único, una lista de objetos o, en variantes antiguas, un valor numérico.
-    Solo se toman conteos compatibles con lecturas/vistas.
+    Acepta forma escalar legacy (compatibilidad) o entradas estructuradas
+    (objeto/lista) solo cuando el tipo de interacción es conocido como lectura/
+    visualización. No interpreta contadores con tipo desconocido.
     """
     stats = meta.get("interactionStatistic")
     if stats is None:
         return None
 
-    if isinstance(stats, dict):
-        stats = [stats]
-    elif not isinstance(stats, list):
+    # Compatibilidad escalar legacy: interactionStatistic como número/string.
+    if isinstance(stats, (int, str)) and not isinstance(stats, bool):
         return _as_int(stats)
 
-    for stat in stats:
+    if isinstance(stats, dict):
+        candidates = [stats]
+    elif isinstance(stats, list):
+        candidates = stats
+    else:
+        return None
+
+    for stat in candidates:
         if not isinstance(stat, dict):
-            count = _as_int(stat)
-            if count is not None:
-                return count
             continue
 
         interaction = stat.get("interactionType")
         if isinstance(interaction, dict):
             interaction = interaction.get("@type") or interaction.get("name")
-        interaction_name = str(interaction or "").lower()
-        if interaction_name and not any(
+        interaction_name = str(interaction or "").strip().lower()
+        if not interaction_name:
+            continue
+
+        known_read_type = any(
             key in interaction_name
-            for key in ("read", "view", "watch", "interact")
-        ):
+            for key in ("readaction", "viewaction", "watchaction", "read", "view", "watch")
+        )
+        if not known_read_type:
             continue
 
         count = _as_int(stat.get("userInteractionCount"))

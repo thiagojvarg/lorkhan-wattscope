@@ -115,8 +115,10 @@ Lorkhan WattScope/
 - Campos ausentes → «No disponible» (sin datos inventados).
 - Sin credenciales de usuario: conexión directa a páginas públicas de Wattpad.
   La sesión HTTP puede mantener cookies técnicas durante la vida del proceso.
+  El cliente evita credenciales implícitas de Requests (`.netrc`/entorno).
 - Descargas de portada validadas: esquema/host permitidos, redirecciones
-  controladas y tamaño máximo.
+  controladas y tamaño máximo, con descompresión controlada y límite sobre el
+  contenido descomprimido.
 - Código modular y comentado, fácil de modificar.
 
 ## 7. Fuera del alcance inicial
@@ -176,6 +178,9 @@ La documentación técnica complementaria está en `docs/technical.md`.
   página pública de la historia.
 - La portada, si existe, se descarga desde hosts permitidos de Wattpad tras
   validar URL, redirecciones y tamaño.
-- No se envían credenciales de usuario de Wattpad.
+- No se envían credenciales de usuario de Wattpad. El cliente desactiva el uso
+  implícito de `.netrc`/credenciales de entorno por parte de Requests.
 - La librería HTTP puede almacenar cookies técnicas durante la sesión del
   proceso; no se persisten en disco por la aplicación.
+- Las respuestas comprimidas se descomprimen con límite sobre el contenido
+  resultante para evitar expansiones excesivas.

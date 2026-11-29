@@ -15,12 +15,15 @@ import ipaddress
 import socket
 import urllib.error
 import urllib.request
+import zlib
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 try:  # requests es opcional: si no está instalado usamos urllib (stdlib)
     import requests  # type: ignore
+    from requests.auth import AuthBase as _RequestsAuthBase  # type: ignore
 except ImportError:  # pragma: no cover - depende del entorno del usuario
     requests = None  # el cliente caerá a urllib automáticamente
+    _RequestsAuthBase = object
 
 # --- Configuración del acceso a Wattpad (aislada a propósito) ---------------
 
@@ -53,6 +56,20 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 class WattpadError(Exception):
     """Error al consultar Wattpad (conexión, HTTP o respuesta inválida)."""
+
+
+if requests is not None:
+
+    class _NoAuth(_RequestsAuthBase):
+        """Evita que Requests use credenciales implícitas (.netrc/env)."""
+
+        def __call__(self, r):  # noqa: ANN001
+            return r
+
+else:
+
+    class _NoAuth:  # pragma: no cover - solo se usa con requests instalado
+        pass
 
 
 def normalize_story_id(raw_id: str) -> str:
@@ -161,23 +178,129 @@ def validate_remote_url(
     return urlunsplit(normalized)
 
 
-def _iter_response_chunks(response):
-    """Itera chunks desde respuestas urllib o requests (stream=True)."""
+def _iter_raw_chunks(response, *, chunk_size: int = 65536):
+    """Itera bytes crudos sin descompresión automática del transporte."""
+    raw = getattr(response, "raw", None)
+    if raw is not None and hasattr(raw, "stream"):
+        try:
+            # urllib3: decode_content=False evita descompresión implícita.
+            return raw.stream(chunk_size, decode_content=False)
+        except TypeError:
+            try:
+                return raw.stream(chunk_size)
+            except Exception:
+                pass
+
     if hasattr(response, "iter_content"):
-        return response.iter_content(chunk_size=65536)
+        return response.iter_content(chunk_size=chunk_size, decode_unicode=False)
     if hasattr(response, "read"):
+
         def _reader():
             while True:
-                chunk = response.read(65536)
+                chunk = response.read(chunk_size)
                 if not chunk:
                     break
                 yield chunk
+
         return _reader()
     raise TypeError("Respuesta HTTP no soporta lectura por chunks.")
 
 
+def _decompress_limited(data: bytes, encoding: str, max_bytes: int, purpose: str) -> bytes:
+    """Descomprime gzip/deflate con límite estricto de salida."""
+    enc = (encoding or "").lower().strip()
+    if enc not in {"gzip", "x-gzip", "deflate"}:
+        return data
+
+    if enc in {"gzip", "x-gzip"}:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    else:
+        # deflate puede venir como zlib-wrapped o raw; elegimos según el primer bloque.
+        decompressor = zlib.decompressobj()
+
+    chunks: list[bytes] = []
+    total = 0
+    used_fallback = False
+    stream = io.BytesIO(data)
+
+    def _emit(out: bytes) -> None:
+        nonlocal total
+        if not out:
+            return
+        total += len(out)
+        if total > max_bytes:
+            raise WattpadError(
+                f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+            )
+        chunks.append(out)
+
+    def _decompress_block(block: bytes) -> None:
+        nonlocal decompressor, used_fallback
+        remaining = block
+        while remaining:
+            limit = max_bytes - total + 1
+            if limit <= 0:
+                raise WattpadError(
+                    f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+                )
+            try:
+                out = decompressor.decompress(remaining, limit)
+            except zlib.error as exc:
+                if enc == "deflate" and not used_fallback and total == 0 and not chunks:
+                    used_fallback = True
+                    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                    continue
+                raise WattpadError(
+                    f"Respuesta comprimida inválida para {purpose}."
+                ) from exc
+            _emit(out)
+            if decompressor.eof:
+                # Ignorar cola extra tras fin de stream comprimido.
+                remaining = b""
+                break
+            if decompressor.unconsumed_tail:
+                remaining = decompressor.unconsumed_tail
+                continue
+            remaining = b""
+
+    while True:
+        block = stream.read(65536)
+        if not block:
+            break
+        _decompress_block(block)
+        if decompressor.eof:
+            break
+
+    if not decompressor.eof:
+        while True:
+            limit = max_bytes - total + 1
+            if limit <= 0:
+                raise WattpadError(
+                    f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
+                )
+            try:
+                out = decompressor.flush(limit)
+            except zlib.error as exc:
+                raise WattpadError(
+                    f"Respuesta comprimida inválida para {purpose}."
+                ) from exc
+            _emit(out)
+            if not out:
+                break
+
+    return b"".join(chunks)
+
+
 def _read_limited_body(response, max_bytes: int, purpose: str) -> bytes:
-    content_length = response.headers.get("Content-Length")
+    """Lee el body con límite y descompresión controlada.
+
+    La lectura se hace sobre bytes crudos y la descompresión se aplica una sola
+    vez con límite de salida. Esto evita doble descompresión cuando Requests
+    descomprime en el transporte y garantiza que el límite se aplique al
+    contenido descomprimido.
+    """
+    headers = getattr(response, "headers", {}) or {}
+    content_length = headers.get("Content-Length")
     if content_length:
         try:
             if int(content_length) > max_bytes:
@@ -187,9 +310,17 @@ def _read_limited_body(response, max_bytes: int, purpose: str) -> bytes:
         except ValueError:
             pass
 
+    raw = getattr(response, "raw", None)
+    if raw is not None and hasattr(raw, "decode_content"):
+        try:
+            raw.decode_content = False
+        except Exception:
+            pass
+
+    encoding = (headers.get("Content-Encoding") or "").lower().strip()
     chunks: list[bytes] = []
     total = 0
-    for chunk in _iter_response_chunks(response):
+    for chunk in _iter_raw_chunks(response):
         if not chunk:
             continue
         total += len(chunk)
@@ -200,16 +331,8 @@ def _read_limited_body(response, max_bytes: int, purpose: str) -> bytes:
         chunks.append(chunk)
 
     data = b"".join(chunks)
-    encoding = (response.headers.get("Content-Encoding") or "").lower()
-    if encoding == "gzip":
-        try:
-            data = gzip.GzipFile(fileobj=io.BytesIO(data)).read()
-        except OSError as exc:
-            raise WattpadError(f"Respuesta gzip inválida para {purpose}.") from exc
-        if len(data) > max_bytes:
-            raise WattpadError(
-                f"Respuesta demasiado grande para {purpose} (>{max_bytes} bytes)."
-            )
+    if encoding in {"gzip", "x-gzip", "deflate"}:
+        data = _decompress_limited(data, encoding, max_bytes, purpose)
     return data
 
 
@@ -242,6 +365,7 @@ def _get(
                     timeout=TIMEOUT_SECONDS,
                     allow_redirects=False,
                     stream=True,
+                    auth=_NoAuth(),
                 )
             except requests.exceptions.Timeout as exc:
                 raise WattpadError(

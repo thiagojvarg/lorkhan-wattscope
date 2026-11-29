@@ -90,7 +90,7 @@ def test_parse_ld_json_accepts_list_and_article_type_list() -> None:
     assert stats.read_count == 42
 
 
-def test_interaction_count_supports_object_list_and_simple_value() -> None:
+def test_interaction_count_supports_object_list_and_legacy_scalar() -> None:
     meta_object = {
         "interactionStatistic": {
             "interactionType": {"@type": "ReadAction"},
@@ -114,6 +114,27 @@ def test_interaction_count_supports_object_list_and_simple_value() -> None:
     assert processor._interaction_count(meta_object) == 10
     assert processor._interaction_count(meta_list) == 123
     assert processor._interaction_count(meta_simple) == 77
+
+
+def test_interaction_count_ignores_unknown_type_without_fallback() -> None:
+    meta_unknown = {
+        "interactionStatistic": [
+            {
+                "interactionType": {"@type": "LikeAction"},
+                "userInteractionCount": "99",
+            },
+            {
+                "interactionType": {"@type": "UnknownAction"},
+                "userInteractionCount": "123",
+            },
+        ]
+    }
+    meta_missing_type = {
+        "interactionStatistic": {"userInteractionCount": "55"}
+    }
+
+    assert processor._interaction_count(meta_unknown) is None
+    assert processor._interaction_count(meta_missing_type) is None
 
 
 def test_process_response_falls_back_to_ld_json() -> None:

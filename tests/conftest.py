@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import socket
+
 import pytest
 
-try:
-    import PySide6  # noqa: F401
-except Exception as exc:  # pragma: no cover - depende del entorno
-    pytest.skip(f"PySide6 no disponible: {exc}", allow_module_level=True)
+
+@pytest.fixture(autouse=True)
+def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evita conexiones de red reales durante las pruebas.
+
+    Las pruebas HTTP deben usar transportes simulados. Si algún test intenta
+    abrir un socket real, fallará explícitamente.
+    """
+
+    def _guard(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("Conexión de red real bloqueada durante tests")
+
+    monkeypatch.setattr(socket, "socket", _guard)
+    monkeypatch.setattr(socket, "create_connection", _guard)
