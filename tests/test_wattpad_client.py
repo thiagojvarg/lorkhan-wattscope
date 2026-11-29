@@ -396,15 +396,30 @@ def _real_requests_or_skip():
     return requests
 
 
-def test_real_requests_session_uses_no_auth_and_simulated_adapter(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_real_requests_session_uses_no_auth_and_simulated_adapter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
     requests = _real_requests_or_skip()
     from requests.adapters import BaseAdapter
 
-    # Simular .netrc con credenciales: Requests no debe usarlas porque pasamos auth=_NoAuth()
+    # Simular .netrc con credenciales ficticias. trust_env=True para que Requests
+    # *podría* leer netrc/env, pero _NoAuth inyectado por el cliente debe impedir
+    # que se envíe Authorization.
     netrc_file = tmp_path / ".netrc"
     netrc_file.write_text("machine www.wattpad.com login user password secret\n")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("NETRC", str(netrc_file))
+    for env_name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
 
     class SimAdapter(BaseAdapter):
         def __init__(self):
@@ -428,8 +443,7 @@ def test_real_requests_session_uses_no_auth_and_simulated_adapter(monkeypatch: p
     adapter = SimAdapter()
     session = requests.Session()
     session.mount("https://", adapter)
-    session.proxies = {"https": "http://proxy.example:8080"}
-    session.trust_env = False
+    session.trust_env = True
 
     html = wattpad_client.fetch_story_page("1", session=session)
 
@@ -438,7 +452,58 @@ def test_real_requests_session_uses_no_auth_and_simulated_adapter(monkeypatch: p
     req = adapter.calls[0]["request"]
     assert "Authorization" not in req.headers
     assert req.headers.get("Accept-Encoding") == "gzip, deflate"
+
+
+def test_real_requests_session_respects_proxies_and_trust_env_without_real_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = _real_requests_or_skip()
+    from requests.adapters import BaseAdapter
+
+    for env_name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    class SimAdapter(BaseAdapter):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):  # noqa: ANN001
+            self.calls.append({"request": request, "stream": stream, "proxies": proxies})
+            resp = requests.Response()
+            resp.status_code = 200
+            resp.url = request.url
+            resp.headers = {"Content-Type": "text/html"}
+            resp._content = b"<html><body>ok-proxy</body></html>"
+            resp.raw = io.BytesIO(resp._content)
+            return resp
+
+        def close(self):
+            pass
+
+    adapter = SimAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.proxies = {"https": "http://proxy.example:8080"}
+    session.trust_env = False
+
+    html = wattpad_client.fetch_story_page("1", session=session)
+
+    assert "ok-proxy" in html
+    assert len(adapter.calls) == 1
+    req = adapter.calls[0]["request"]
+    assert "Authorization" not in req.headers
     assert adapter.calls[0]["proxies"] == {"https": "http://proxy.example:8080"}
+    assert session.trust_env is False
 
 
 def test_real_requests_adapter_handles_gzip_and_raw(monkeypatch: pytest.MonkeyPatch) -> None:
