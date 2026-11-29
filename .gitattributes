@@ -1,0 +1,26 @@
+# Normalización de finales de línea
+* text=auto eol=lf
+
+# Código y texto
+*.py text
+*.md text
+*.txt text
+*.toml text
+*.yml text
+*.yaml text
+*.json text
+*.ini text
+*.cfg text
+.gitignore text
+.gitattributes text
+LICENSE text
+
+# Binarios
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.pdf binary

@@ -1,0 +1,7 @@
+# Lorkhan WattScope
+# Dependencia obligatoria:
+PySide6>=6.6
+
+# Opcional: cliente HTTP alternativo. Si no está instalado, la app usa urllib
+# (stdlib) automáticamente. Descomentá la línea siguiente para instalarlo:
+# requests>=2.28
