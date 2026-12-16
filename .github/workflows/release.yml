@@ -41,6 +41,8 @@ jobs:
           REF_NAME="${GITHUB_REF_NAME}"
           if [[ "$REF_NAME" == v* ]]; then
             VERSION="${REF_NAME#v}"
+          elif [[ "$REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]; then
+            VERSION="$REF_NAME"
           else
             VERSION="0.0.0-dev"
           fi
@@ -87,6 +89,8 @@ jobs:
           REF_NAME="${GITHUB_REF_NAME}"
           if [[ "$REF_NAME" == v* ]]; then
             VERSION="${REF_NAME#v}"
+          elif [[ "$REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]; then
+            VERSION="$REF_NAME"
           else
             VERSION="0.0.0-dev"
           fi
