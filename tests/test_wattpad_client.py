@@ -181,6 +181,14 @@ def test_normalize_story_id_accepts_plain_id_and_story_urls() -> None:
         == "401131458"
     )
     assert wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458-title/") == "401131458"
+    assert (
+        wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458/part-12345")
+        == "401131458"
+    )
+    assert (
+        wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458-title/chapter/1")
+        == "401131458"
+    )
 
 
 def test_normalize_story_id_rejects_invalid_values() -> None:
@@ -776,3 +784,13 @@ def test_urllib_compressed_excessive_expansion_rejected(monkeypatch: pytest.Monk
 
     with pytest.raises(wattpad_client.WattpadError, match="demasiado grande"):
         wattpad_client.fetch_story_page("1")
+
+
+def test_unsupported_content_encoding_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_fake_requests(monkeypatch)
+    session = FakeSession(
+        [FakeResponse(200, b"<html>ok</html>", headers={"Content-Encoding": "br"})]
+    )
+
+    with pytest.raises(wattpad_client.WattpadError, match="Codificación de respuesta no soportada"):
+        wattpad_client.fetch_story_page("1", session=session)

@@ -89,7 +89,7 @@ def normalize_story_id(raw_id: str) -> str:
         marker = "/story/"
         if marker in path:
             tail = path.rsplit(marker, 1)[1].strip("/")
-            text = tail.split("-", 1)[0]  # p.ej. "401131458-la-nueva-era..."
+            text = tail.replace("/", "-").split("-", 1)[0]  # p.ej. "401131458-la-nueva-era..."
         else:
             text = path.rsplit("/", 1)[-1].split("-", 1)[0]
     else:
@@ -329,8 +329,13 @@ def _read_limited_body(response, max_bytes: int, purpose: str) -> bytes:
         chunks.append(chunk)
 
     data = b"".join(chunks)
-    if encoding in {"gzip", "x-gzip", "deflate"}:
-        data = _decompress_limited(data, encoding, max_bytes, purpose)
+    if encoding and encoding != "identity":
+        if encoding in {"gzip", "x-gzip", "deflate"}:
+            data = _decompress_limited(data, encoding, max_bytes, purpose)
+        else:
+            raise WattpadError(
+                f"Codificación de respuesta no soportada para {purpose}: {encoding}."
+            )
     return data
 
 
