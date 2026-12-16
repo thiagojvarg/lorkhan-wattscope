@@ -9,7 +9,7 @@ Arquitectura (tres responsabilidades separadas):
 - ``ui``: interfaz PySide6 que recibe el ID y presenta los resultados.
 """
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 # ID de ejemplo precargado en la interfaz:
 # "La Nueva Era Pokémon — Libro I"
