@@ -163,6 +163,32 @@ def _enable_fake_requests(monkeypatch: pytest.MonkeyPatch) -> type[FakeSession]:
     return FakeRequestsModule.Session
 
 
+# --- Normalización de ID -----------------------------------------------------
+
+def test_normalize_story_id_accepts_plain_id_and_story_urls() -> None:
+    assert wattpad_client.normalize_story_id("401131458") == "401131458"
+    assert wattpad_client.normalize_story_id("  401131458  ") == "401131458"
+    assert wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458") == "401131458"
+    assert (
+        wattpad_client.normalize_story_id(
+            "https://www.wattpad.com/story/401131458-la-nueva-era-pokemon-libro-i"
+        )
+        == "401131458"
+    )
+    assert wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458/") == "401131458"
+    assert (
+        wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458/?utm=1#frag")
+        == "401131458"
+    )
+    assert wattpad_client.normalize_story_id("https://www.wattpad.com/story/401131458-title/") == "401131458"
+
+
+def test_normalize_story_id_rejects_invalid_values() -> None:
+    for raw in ["", "   ", "abc", "https://www.wattpad.com/story/"]:
+        with pytest.raises(wattpad_client.WattpadError):
+            wattpad_client.normalize_story_id(raw)
+
+
 # --- Validación de URL / DNS / aislamiento ----------------------------------
 
 def test_validate_remote_url_allows_https_public_wattpad_host() -> None:

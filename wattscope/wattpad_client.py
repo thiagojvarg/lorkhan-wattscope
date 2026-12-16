@@ -9,7 +9,6 @@ conocimiento del endpoint vive aquí.
 
 from __future__ import annotations
 
-import gzip
 import io
 import ipaddress
 import socket
@@ -86,14 +85,17 @@ def normalize_story_id(raw_id: str) -> str:
 
     # Si es una URL, quedarnos con el segmento tras /story/
     if "/" in text:
-        path = text.split("?", 1)[0].split("#", 1)[0]
+        path = text.split("?", 1)[0].split("#", 1)[0].strip("/")
         marker = "/story/"
         if marker in path:
-            tail = path.rsplit(marker, 1)[1]
+            tail = path.rsplit(marker, 1)[1].strip("/")
             text = tail.split("-", 1)[0]  # p.ej. "401131458-la-nueva-era..."
         else:
             text = path.rsplit("/", 1)[-1].split("-", 1)[0]
+    else:
+        text = text.strip()
 
+    text = text.strip("/")
     if not text.isdigit():
         raise WattpadError(f"ID no válido: {raw_id!r}. Debe ser numérico.")
     return text
@@ -394,13 +396,6 @@ def _get(
         raise WattpadError(f"Demasiadas redirecciones para {purpose}.")
 
     # --- Fallback con urllib (solo librería estándar) -----------------------
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPRedirectHandler(),  # no seguir redirects automáticos
-        urllib.request.HTTPSHandler(),
-        urllib.request.HTTPHandler(),
-    )
-
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
             return None
